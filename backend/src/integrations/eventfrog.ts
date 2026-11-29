@@ -53,10 +53,23 @@ export function demoOrders(): EventfrogOrder[] {
   ];
 }
 
+/** Demo: in der App nachgestellte Käufe (nur im Speicher, bis zum Neustart des Servers). */
+const demoPurchases: EventfrogOrder[] = [];
+export function addDemoPurchase(email: string, buyerName: string | null, daysAhead = 0) {
+  const n = demoPurchases.length + 1;
+  const o: EventfrogOrder = {
+    orderId: `DEMO-KAUF-${Date.now()}-${n}`, ticketNo: `DEMO-KAUF-${String(n).padStart(4, '0')}`, email: email.trim().toLowerCase(), buyerName,
+    ticketType: 'Tageskarte für den Voralpsee', validFrom: today(daysAhead), validTo: today(daysAhead),
+  };
+  demoPurchases.push(o);
+  return { ticketNo: o.ticketNo, validFrom: o.validFrom };
+}
+export function clearDemoPurchasesForTest() { demoPurchases.length = 0; }
+
 class DemoEventfrog implements EventfrogAdapter {
   readonly mode = 'demo' as const;
   describe() { return { configured: true, detail: 'Demo-Modus: fiktive Tageskarten-Bestellungen, keine Verbindung zu Eventfrog' }; }
-  async fetchOrders(_opts?: EventfrogFetchOptions) { return demoOrders(); }
+  async fetchOrders(_opts?: EventfrogFetchOptions) { return [...demoOrders(), ...demoPurchases]; }
 }
 
 class OffEventfrog implements EventfrogAdapter {

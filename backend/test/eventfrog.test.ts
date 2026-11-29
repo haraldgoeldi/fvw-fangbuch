@@ -136,7 +136,18 @@ describe('Eventfrog: Abgleich legt Tageskarten an und sperrt Stornierungen', () 
       tx('5002', 'id.gast@example.ch', [ticket('V-2', { categoryId: 88 })], { orderDate: today }),
       tx('5003', 'ohne@example.ch', [ticket('V-3', { categoryId: 99 })], { orderDate: today }),
     ];
-    expect(await syncGuestOrders(t.ctx)).toMatchObject({ ok: true, created: 1, unmapped: 1 });
+    // V-2: genaue Zuordnung gewinnt; V-3: unbekannte Kategorie → Auffang-Patentart «Tageskarte Voralpsee» (Ticketart «*»)
+    expect(await syncGuestOrders(t.ctx)).toMatchObject({ ok: true, created: 2, unmapped: 0 });
+    const typeOf = async (ref: string) => (await one<any>(t.ctx.db, `SELECT t.name FROM permit p JOIN permit_type t ON t.id=p.permit_type_id WHERE p.external_ref=$1`, [ref]))?.name;
+    expect(await typeOf('5002/V-2')).toBe('Tageskarte Binnenkanal');
+    expect(await typeOf('5003/V-3')).toBe('Tageskarte Voralpsee');
+  });
+
+  it('zählt fehlende Zuordnungen, wenn keine Auffang-Patentart aktiv ist', async () => {
+    await q(t.ctx.db, `UPDATE permit_type SET status='archiviert' WHERE eventfrog_ticket_type='*'`);
+    state.transactions = [tx('5004', 'ohne2@example.ch', [ticket('V-4', { categoryId: 99 })], { orderDate: today })];
+    expect(await syncGuestOrders(t.ctx)).toMatchObject({ ok: true, created: 0, unmapped: 1 });
+    await q(t.ctx.db, `UPDATE permit_type SET status='aktiv' WHERE eventfrog_ticket_type='*'`);
   });
 
   it('lehnt Event-IDs mit Buchstaben im Admin ab', async () => {

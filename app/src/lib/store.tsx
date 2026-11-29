@@ -9,7 +9,7 @@ import { secureDelete, secureGet, secureSet } from './secure';
 import { foreignPending, newId, pendingCount, syncNow, type SyncSummary } from './sync';
 
 export interface Permit {
-  id: string; typeName: string; typeKind: string; typeStatus: string; isDemo: boolean; mapGroup: MapGroup | null; validFrom: string; validTo: string;
+  id: string; typeName: string; typeKind: string; typeStatus: string; isDemo: boolean; mapGroup: MapGroup | null; waterKeys?: string[] | null; validFrom: string; validTo: string;
   status: string; paymentStatus: string; source: string; externalRef: string | null; credentialCode: string; credentialToken: string; currentlyValid: boolean;
 }
 export interface Bootstrap {
@@ -226,7 +226,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!deviceId) { deviceId = newId(); await kvSet('device_id', deviceId); }
     setBoot(b);
     setAuthProblem(null);
-    setActiveGroupState(b.mapAccess.groups[0] ?? null);
+    // Auswahl auf dem Startbildschirm (Aktivfischer / Jungfischer) bestimmt die zuerst gezeigte Karte
+    const role = await kvGet<string>('login:role');
+    const preferred: MapGroup | null = role === 'jugend' ? 'jugend' : role === 'aktiv' ? 'aktive' : null;
+    const first = preferred && b.mapAccess.groups.includes(preferred) ? preferred : b.mapAccess.groups[0] ?? null;
+    setActiveGroupState(first);
+    if (first) await kvSet('active_group', first);
     setSession({ token, deviceId, personId: b.me.personId });
   }, []);
 
