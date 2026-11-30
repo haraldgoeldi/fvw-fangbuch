@@ -35,7 +35,12 @@ services:
       CORS_ORIGINS: "*"
       JOBS_ENABLED: "true"
       FAIRGATE_MODE: demo
-      EVENTFROG_MODE: demo
+      # Echte Eventfrog-Tageskarten: in die Datei .env neben dieser Datei schreiben
+      #   EVENTFROG_MODE=live
+      #   EVENTFROG_API_KEY=<Organizer-API-Schlüssel aus Eventfrog>
+      # Ohne diese Zeilen läuft Eventfrog im Demo-Modus (fiktive Tickets).
+      EVENTFROG_MODE: ${EVENTFROG_MODE:-demo}
+      EVENTFROG_API_KEY: ${EVENTFROG_API_KEY:-}
       WEBSITE_MODE: demo
       MAIL_MODE: draft
       PUSH_MODE: draft
