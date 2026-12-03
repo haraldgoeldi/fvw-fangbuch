@@ -52,6 +52,13 @@ async function see(page, locator, timeout = 30_000) {
 
 async function appLogin(page, email) {
   await page.goto(APP);
+  // Startbildschirm: Auswahl Tageskartenfischer / Aktivfischer / Jungfischer
+  await page.waitForSelector(tid('login-choose'), { timeout: 30_000 });
+  if (/gast/.test(email)) {
+    await page.click(tid('login-role-tageskarte'));
+    await page.click(tid('login-have-daypass'));
+    await page.getByRole('button', { name: 'E-Mail der Bestellung' }).click();
+  } else await page.click(tid('login-role-aktiv'));
   await page.waitForSelector(tid('login-email'), { timeout: 30_000 });
   await page.fill(tid('login-email'), email);
   await page.click(tid('login-request'));
@@ -252,6 +259,32 @@ test('2 Tageskarte: Gast weist gültige Berechtigung (QR) vor – auch offline',
   await page.locator(tid('permit-show-qr')).first().click();
   await page.getByLabel('QR-Code des Ausweises für die Kontrolle').waitFor();
   await shot(page, '09-tageskarte-ausweis-offline');
+  await ctx.close();
+});
+
+test('2b Tageskarte in der App kaufen: E-Mail vorab, Ticket kommt automatisch, nur Voralpsee', async () => {
+  const { ctx, page } = await newPhone();
+  const email = `kauf.${Date.now()}@example.ch`;
+  await page.goto(APP);
+  await page.waitForSelector(tid('login-choose'), { timeout: 30_000 });
+  await shot(page, '00-start-auswahl');
+  await page.click(tid('login-role-tageskarte'));
+  await page.click(tid('login-buy-daypass'));
+  await page.fill(tid('buy-name'), 'Erika Muster');
+  await page.fill(tid('buy-email'), email);
+  await shot(page, '00b-tageskarte-kauf-email');
+  await page.click(tid('buy-start'));
+  await page.waitForSelector(tid('buy-demo-complete'));
+  await page.click(tid('buy-demo-complete'));
+  await page.waitForSelector(tid('screen-start'), { timeout: 30_000 });
+  await page.getByText('Tageskarte Voralpsee – gültig bis', { exact: false }).waitFor();
+  await page.click(tid('dash-start-tour'));
+  await page.waitForSelector(tid('screen-tour'));
+  // Nur ein Gewässer erlaubt → schon gewählt
+  await page.getByText('Tour starten: Voralpsee').waitFor();
+  assert.equal(await page.locator(tid('water-werdenberger-binnenkanal')).count(), 0);
+  await shot(page, '00c-tageskarte-tour-voralpsee');
+  assert.deepEqual(page.errors, []);
   await ctx.close();
 });
 

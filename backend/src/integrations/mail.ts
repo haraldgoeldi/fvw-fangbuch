@@ -4,7 +4,7 @@ import { one, q, type Queryable } from '../db';
 import { recordError, recordSuccess } from './status';
 
 export interface MailMessage {
-  kind: 'otp' | 'terminanmeldung' | 'meldung' | 'erinnerung' | 'admin_hinweis' | 'zugangscode';
+  kind: 'otp' | 'terminanmeldung' | 'meldung' | 'erinnerung' | 'admin_hinweis' | 'zugangscode' | 'tageskarte';
   to: string;
   subject: string;
   body: string;

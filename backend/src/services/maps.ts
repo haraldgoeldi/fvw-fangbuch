@@ -119,14 +119,15 @@ export async function activeAnalysis(ctx: AppContext, season: number) {
   return bundleCache;
 }
 
-export async function mapBundle(ctx: AppContext, group: MapGroup, season: number): Promise<MapBundle> {
+export async function mapBundle(ctx: AppContext, group: MapGroup, season: number, only: { waterKeys: string[]; title: string } | null = null): Promise<MapBundle> {
   const { result, versions } = await activeAnalysis(ctx, season);
   const v = versions.find((x) => x.map_group === group);
   const rules = await layerRules(ctx.db);
   const closures = (await q<any>(ctx.db, `SELECT * FROM closure WHERE status='active' AND (map_groups IS NULL OR $1 = ANY(map_groups))`, [group])).map(closureDto);
-  const sections = result.sections.filter((s) => s.group === group).map((s) => applyLayerRule(s, rules));
-  const title = MAP_GROUPS.find((g) => g.key === group)!.title;
-  const etag = hash53(JSON.stringify([v?.sha256, rules, closures.map((c) => [c.id, c.from, c.to, c.status]), sections.map((s) => s.name + s.ruleText + s.ruleStatus)]));
+  // Tageskarte mit Gewässerliste: nur diese Gewässer (ohne Grenzen und Punkte anderer Gewässer)
+  const sections = result.sections.filter((s) => s.group === group && (!only || (!!s.waterKey && only.waterKeys.includes(s.waterKey)))).map((s) => applyLayerRule(s, rules));
+  const title = only?.title ?? MAP_GROUPS.find((g) => g.key === group)!.title;
+  const etag = hash53(JSON.stringify([v?.sha256, only, rules, closures.map((c) => [c.id, c.from, c.to, c.status]), sections.map((s) => s.name + s.ruleText + s.ruleStatus)]));
   return {
     group, title, season, versionId: v?.id ?? null, sha256: v?.sha256 ?? null, verifiedBase: !!v?.is_verified_base,
     activatedAt: v?.activated_at ? new Date(v.activated_at).toISOString() : null, etag, layerRules: rules, closures, sections,

@@ -126,7 +126,9 @@ export async function syncGuestOrders(ctx: AppContext, actor: Actor = SYSTEM, wi
           [email, o.buyerName?.trim() || 'Gast', source === 'demo' ? 'demo' : 'eventfrog']);
       }
       // Zuordnung über den Namen der Ticketkategorie oder deren Eventfrog-ID
-      const type = await one<any>(c, `SELECT * FROM permit_type WHERE eventfrog_ticket_type = ANY($1::text[]) AND status <> 'archiviert' ORDER BY created_at LIMIT 1`,
+      // «*» = Auffang-Patentart für alle übrigen Tickets der Tageskarten-Gruppe
+      const type = await one<any>(c, `SELECT * FROM permit_type WHERE (eventfrog_ticket_type = ANY($1::text[]) OR eventfrog_ticket_type = '*') AND status <> 'archiviert'
+        ORDER BY (eventfrog_ticket_type = '*'), created_at LIMIT 1`,
         [[o.ticketType, o.categoryId].filter((x): x is string => !!x)]);
       let permitId: string | null = null;
       if (o.cancelled) {
@@ -236,6 +238,95 @@ export async function loginWithTicket(ctx: AppContext, ticketNo: string, deviceL
   await linkPerson(ctx, elig.personId, user.id, email);
   await audit(ctx.db, { personId: elig.personId, label: 'Ticketnummer' }, 'anmeldung', 'person', elig.personId, { geraet: deviceLabel, art: 'ticket' });
   return { token: session.token };
+}
+
+// ---------------------------------------------------------------- Tageskarte in der App kaufen
+
+/** Wie lange die App nach einem in der App begonnenen Kauf das Ticket abholen kann. */
+const PURCHASE_CLAIM_HOURS = 24;
+
+/**
+ * Kauf beginnt in der App: Der Gast gibt zuerst seine E-Mail ein (dieselbe wie bei Eventfrog). Die App erhält
+ * eine geheime Kauf-Nummer und fragt danach ab, ob Eventfrog ein Ticket für diese E-Mail kennt.
+ */
+export async function startPurchase(ctx: AppContext, rawEmail: string, buyerName: string | null) {
+  const email = normEmail(rawEmail);
+  rateLimit(`purchase:${email}`, ctx.cfg.DEMO_MODE ? 200 : 10, 60 * 60_000);
+  rateLimit('purchase', ctx.cfg.DEMO_MODE ? 2000 : 300, 60 * 60_000);
+  const secret = randomBytes(24).toString('base64url');
+  const row = await one<{ id: string }>(ctx.db, `INSERT INTO purchase_claim(secret_hash, email, buyer_name, expires_at)
+    VALUES ($1,$2,$3, now() + ($4 || ' hours')::interval) RETURNING id`, [sha256(secret), email, buyerName?.trim() || null, String(PURCHASE_CLAIM_HOURS)]);
+  await audit(ctx.db, SYSTEM, 'kauf_begonnen', 'purchase_claim', row!.id, { emailHash: sha256(email).slice(0, 12) });
+  return { claimId: row!.id, secret };
+}
+
+/**
+ * Eventfrog-Abfrage für wartende Käufe. Fragt die Tageskarten-Events von gestern bis «Tage im Voraus» ab
+ * (je Event eine Anfrage) und läuft höchstens alle 20 Sekunden und höchstens 60-mal pro Tag,
+ * damit das Eventfrog-Tageslimit (2000 Anfragen) für den regulären Abgleich reicht.
+ */
+let lastPurchaseLookup = 0;
+const purchaseLookupsPerDay = new Map<string, number>();
+async function purchaseLookup(ctx: AppContext): Promise<boolean> {
+  if (ctx.eventfrog.mode === 'off' || !ctx.eventfrog.describe().configured) return false;
+  const now = ctx.now().getTime();
+  if (ctx.eventfrog.mode === 'demo') return (await syncGuestOrders(ctx, SYSTEM, 'kurz')).ok; // Demo: keine Eventfrog-Limite
+  if (now - lastPurchaseLookup < 20_000) return false;
+  const day = zurichDate(ctx.now());
+  const count = purchaseLookupsPerDay.get(day) ?? 0;
+  if (count >= 60) return false;
+  purchaseLookupsPerDay.clear();
+  purchaseLookupsPerDay.set(day, count + 1);
+  lastPurchaseLookup = now;
+  return (await syncGuestOrders(ctx, SYSTEM, 'kurz')).ok;
+}
+export function resetPurchaseLookupForTest() { lastPurchaseLookup = 0; purchaseLookupsPerDay.clear(); }
+
+export type PurchaseStatus =
+  | { status: 'warten' }
+  | { status: 'abgelaufen' }
+  | { status: 'angemeldet'; token: string; validFrom: string; validTo: string; typeName: string }
+  | { status: 'code_gesendet'; email: string };
+
+/**
+ * Fragt ab, ob das in der App gekaufte Ticket bei Eventfrog angekommen ist. Zählt nur ein Ticket mit der
+ * E-Mail des Kaufs, das der Server erst nach Kaufbeginn gesehen hat. Je nach Einstellung «Anmeldung nach
+ * Kauf in der App» ist der Gast danach sofort angemeldet oder bekommt einen Code an die E-Mail.
+ */
+export async function pollPurchase(ctx: AppContext, claimId: string, secret: string, deviceLabel: string | null): Promise<PurchaseStatus> {
+  rateLimit(`purchasepoll:${claimId}`, ctx.cfg.DEMO_MODE ? 1000 : 240, 60 * 60_000);
+  const claim = await one<any>(ctx.db, `SELECT *, expires_at < now() AS expired FROM purchase_claim WHERE id=$1 AND secret_hash=$2`, [claimId, sha256(secret)]);
+  if (!claim || claim.claimed_at) throw new HttpError(404, 'not_found', 'Dieser Kauf ist nicht (mehr) offen. Bitte «Ich habe schon eine Tageskarte» wählen.');
+  if (claim.expired) return { status: 'abgelaufen' };
+  const today = zurichDate(ctx.now());
+  const find = () => one<any>(ctx.db, `SELECT o.person_id, o.valid_from, o.valid_to, t.name AS type_name FROM guest_order o
+      JOIN permit p ON p.id = o.permit_id JOIN permit_type t ON t.id = p.permit_type_id
+    WHERE lower(o.email) = $1 AND o.first_seen_at >= $2 AND p.status = 'aktiv' AND o.valid_to >= $3
+    ORDER BY o.valid_from LIMIT 1`, [claim.email, claim.created_at, today]);
+  let hit = await find();
+  if (!hit && (await purchaseLookup(ctx))) hit = await find();
+  if (!hit) return { status: 'warten' };
+  const done = await one(ctx.db, `UPDATE purchase_claim SET claimed_at = now(), person_id = $2 WHERE id = $1 AND claimed_at IS NULL RETURNING id`, [claimId, hit.person_id]);
+  if (!done) throw new HttpError(404, 'not_found', 'Dieser Kauf wurde bereits übernommen.');
+  if (claim.buyer_name) await q(ctx.db, `UPDATE person SET display_name = $2 WHERE id = $1 AND display_name = 'Gast'`, [hit.person_id, claim.buyer_name]);
+
+  if ((await getSetting<string>(ctx.db, 'guest.purchase_login')) === 'email_code') {
+    await requestLoginCode(ctx, claim.email);
+    return { status: 'code_gesendet', email: claim.email };
+  }
+  const authCtx = await ctx.auth.$context;
+  const existing = await authCtx.internalAdapter.findUserByEmail(claim.email);
+  const user = existing?.user ?? (await authCtx.internalAdapter.createUser({ email: claim.email, name: '', emailVerified: false }, { method: 'purchase' } as any));
+  const session = await authCtx.internalAdapter.createSession(user.id);
+  await linkPerson(ctx, hit.person_id, user.id, claim.email);
+  await audit(ctx.db, { personId: hit.person_id, label: 'Kauf in der App' }, 'anmeldung', 'person', hit.person_id, { geraet: deviceLabel, art: 'kauf_in_app' });
+  await ctx.mail.send({
+    kind: 'tageskarte', to: claim.email, subject: 'Deine Tageskarte ist in der Fangbuch-App',
+    body: `Deine Tageskarte (${hit.type_name}, ${hit.valid_from}) wurde soeben in der Fangbuch-App auf einem Handy übernommen.\n\n`
+      + 'Warst du das nicht? Dann melde dich bitte beim Fischereiverein Werdenberg.\n\nPetri Heil!\nFischereiverein Werdenberg',
+    related: { personId: hit.person_id },
+  });
+  return { status: 'angemeldet', token: session.token, validFrom: hit.valid_from, validTo: hit.valid_to, typeName: hit.type_name };
 }
 
 const attempts = new Map<string, number[]>();

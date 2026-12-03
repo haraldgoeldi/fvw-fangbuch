@@ -54,6 +54,11 @@ function StartTour({ sectionsByGroup, activeGroup, onStarted }: { sectionsByGrou
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const waters = boot!.waters;
+  // Nur ein Gewässer erlaubt (z. B. Tageskarte Voralpsee)? Dann ist es schon ausgewählt.
+  useEffect(() => {
+    if (!selected && waters.length === 1 && waters[0].status === 'aus_karte') setSelected(waters[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waters]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -73,7 +78,7 @@ function StartTour({ sectionsByGroup, activeGroup, onStarted }: { sectionsByGrou
   }
 
   const validPermits = boot!.permits.filter((p) => p.currentlyValid);
-  const matchingPermit = selected ? validPermits.find((p) => p.mapGroup && selected.groups.includes(p.mapGroup)) ?? null : null;
+  const matchingPermit = selected ? validPermits.find((p) => p.mapGroup && selected.groups.includes(p.mapGroup) && (!p.waterKeys || p.waterKeys.includes(selected.key))) ?? null : null;
   const permitMissing = !!selected && !matchingPermit && selected.status === 'aus_karte';
   const blocked = permitMissing && boot!.settings.permitCheck === 'sperre';
 

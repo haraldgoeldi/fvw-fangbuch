@@ -171,17 +171,22 @@ export function adminRoutes(ctx: AppContext) {
 
   // ---------------------------------------------------------------- Patentarten & Patente (Vorschlag, konfigurierbar)
   const typeInput = z.object({ name: z.string().trim().min(2).max(120), kind: z.enum(['saison', 'tag', 'spezial']), mapGroup: z.enum(['aktive', 'jugend', 'tageskarte']).nullable(),
-    status: z.enum(['vorschlag', 'aktiv', 'archiviert']), eventfrogTicketType: z.string().max(200).nullable().optional(), description: z.string().max(2000).nullable().optional() });
+    status: z.enum(['vorschlag', 'aktiv', 'archiviert']), eventfrogTicketType: z.string().max(200).nullable().optional(), description: z.string().max(2000).nullable().optional(),
+    /** Nur diese Gewässer der Karte (Gewässer-Schlüssel, z. B. «voralpsee»); null/leer = alle. Fehlt das Feld beim Ändern, bleibt die Liste. */
+    waterKeys: z.array(z.string().trim().min(1).max(200)).max(100).nullable().optional() });
+  const keysOf = (k: string[] | null | undefined) => (k?.length ? k : null);
   r.get('/permit-types', requirePerm('permits.manage'), async (c) => c.json(await q(ctx.db, 'SELECT * FROM permit_type ORDER BY status, name')));
   r.post('/permit-types', requirePerm('permits.manage'), async (c) => {
     const b = typeInput.parse(await c.req.json());
-    const row = await one<any>(ctx.db, `INSERT INTO permit_type(name, kind, map_group, status, eventfrog_ticket_type, description) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, [b.name, b.kind, b.mapGroup, b.status, b.eventfrogTicketType ?? null, b.description ?? null]);
+    const row = await one<any>(ctx.db, `INSERT INTO permit_type(name, kind, map_group, status, eventfrog_ticket_type, description, water_keys) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, [b.name, b.kind, b.mapGroup, b.status, b.eventfrogTicketType ?? null, b.description ?? null, keysOf(b.waterKeys)]);
     await audit(ctx.db, actorOf(principal(c)), 'patentart_erfasst', 'permit_type', row!.id, b);
     return c.json({ id: row!.id });
   });
   r.put('/permit-types/:id', requirePerm('permits.manage'), async (c) => {
     const b = typeInput.parse(await c.req.json());
-    await q(ctx.db, `UPDATE permit_type SET name=$2, kind=$3, map_group=$4, status=$5, eventfrog_ticket_type=$6, description=$7, updated_at=now() WHERE id=$1`, [c.req.param('id'), b.name, b.kind, b.mapGroup, b.status, b.eventfrogTicketType ?? null, b.description ?? null]);
+    await q(ctx.db, `UPDATE permit_type SET name=$2, kind=$3, map_group=$4, status=$5, eventfrog_ticket_type=$6, description=$7,
+      water_keys = CASE WHEN $8::boolean THEN $9::text[] ELSE water_keys END, updated_at=now() WHERE id=$1`,
+      [c.req.param('id'), b.name, b.kind, b.mapGroup, b.status, b.eventfrogTicketType ?? null, b.description ?? null, b.waterKeys !== undefined, keysOf(b.waterKeys)]);
     await audit(ctx.db, actorOf(principal(c)), 'patentart_geaendert', 'permit_type', c.req.param('id'), b);
     invalidateBundles();
     return c.json({ ok: true });

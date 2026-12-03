@@ -11,11 +11,12 @@ import type { AppContext } from '../context';
 import { one, q } from '../db';
 import { INTEGRATION_LABELS } from '../integrations/status';
 import { getSetting } from '../settings';
-import { emailForTicket, emailForTicketLive, liveGuestLookup, loginWithAccessCode, loginWithTicket, requestLoginCode, verifyLoginCode } from '../services/accounts';
+import { emailForTicket, emailForTicketLive, liveGuestLookup, loginWithAccessCode, loginWithTicket, pollPurchase, requestLoginCode, startPurchase, verifyLoginCode } from '../services/accounts';
+import { addDemoPurchase } from '../integrations/eventfrog';
 import { speciesNames, watersFor } from '../services/catalog';
 import { eventIcs, listEvents, listNews, newsInput, saveNews } from '../services/content';
 import { layerRules, mapBundle } from '../services/maps';
-import { allowedGroups, permitsOf, revokedCredentialCodes } from '../services/permits';
+import { allowedGroups, permitsOf, revokedCredentialCodes, waterRestriction } from '../services/permits';
 import { openReportsFor } from '../services/returns';
 import { applyOps, catchDto, pull, pushSchema, tourDto } from '../services/sync';
 
@@ -40,6 +41,7 @@ export function publicRoutes(ctx: AppContext) {
     basemapAttribution: '© Data: swisstopo', environment: ctx.cfg.NODE_ENV,
     dayPassShopUrl: await getSetting<string | null>(ctx.db, 'eventfrog.shop_url'),
     ticketLogin: await getSetting<string>(ctx.db, 'guest.ticket_login'),
+    demoPurchase: ctx.cfg.DEMO_MODE && ctx.eventfrog.mode === 'demo',
   }));
   // ---------- Anmeldung (Einmal-Code über Better Auth)
   r.post('/auth/request-code', async (c) => {
@@ -66,6 +68,16 @@ export function publicRoutes(ctx: AppContext) {
     const body = z.object({ ticketNo: z.string().trim().min(3).max(60), device: z.string().max(100).optional() }).parse(await c.req.json());
     return c.json({ ...(await loginWithTicket(ctx, body.ticketNo, body.device ?? null)), sessionDays: ctx.cfg.SESSION_DAYS });
   });
+  // ---------- Tageskarte in der App kaufen (E-Mail vor dem Kauf, danach Ticket abholen)
+  r.post('/auth/purchase/start', async (c) => {
+    const body = z.object({ email: z.string().trim().email('Bitte eine gültige E-Mail-Adresse eingeben.'), name: z.string().trim().max(120).optional() }).parse(await c.req.json());
+    return c.json(await startPurchase(ctx, body.email, body.name ?? null));
+  });
+  r.post('/auth/purchase/poll', async (c) => {
+    const body = z.object({ claimId: z.string().uuid(), secret: z.string().min(10).max(100), device: z.string().max(100).optional() }).parse(await c.req.json());
+    const r2 = await pollPurchase(ctx, body.claimId, body.secret, body.device ?? null);
+    return c.json(r2.status === 'angemeldet' ? { ...r2, sessionDays: ctx.cfg.SESSION_DAYS } : r2);
+  });
   r.post('/auth/access-code', async (c) => {
     const body = z.object({ code: z.string().trim().min(6).max(20) }).parse(await c.req.json());
     return c.json({ ...(await loginWithAccessCode(ctx, body.code)), sessionDays: ctx.cfg.SESSION_DAYS });
@@ -80,6 +92,12 @@ export function publicRoutes(ctx: AppContext) {
     const email = (c.req.query('email') ?? '').trim().toLowerCase();
     const rows = await q<any>(ctx.db, `SELECT id, kind, to_addr, subject, body, status, created_at FROM mail_outbox WHERE lower(to_addr)=$1 ORDER BY created_at DESC LIMIT 5`, [email]);
     return c.json(rows);
+  });
+  /** Demo: Kauf im Eventfrog-Shop nachstellen (fiktives Ticket für heute). */
+  r.post('/demo/eventfrog-purchase', async (c) => {
+    if (!ctx.cfg.DEMO_MODE || ctx.eventfrog.mode !== 'demo') throw new HttpError(404, 'not_found', 'Nicht verfügbar');
+    const body = z.object({ email: z.string().trim().email(), name: z.string().trim().max(120).optional(), daysAhead: z.number().int().min(0).max(30).optional() }).parse(await c.req.json());
+    return c.json(addDemoPurchase(body.email, body.name ?? null, body.daysAhead ?? 0));
   });
   r.get('/demo/accounts', async (c) => {
     if (!ctx.cfg.DEMO_MODE) throw new HttpError(404, 'not_found', 'Nicht verfügbar');
@@ -119,8 +137,9 @@ export function appRoutes(ctx: AppContext) {
     const permits = await permitsOf(ctx, p.personId, p.displayName);
     const allowed = allowedGroups(p, permits);
     const maps = [];
+    const only = Object.fromEntries(allowed.groups.map((g) => [g, waterRestriction(p, permits, g)]));
     for (const g of allowed.groups) {
-      const b = await mapBundle(ctx, g, season);
+      const b = await mapBundle(ctx, g, season, only[g]);
       maps.push({ group: g, title: b.title, etag: b.etag, versionId: b.versionId, activatedAt: b.activatedAt, verifiedBase: b.verifiedBase, sectionCount: b.sections.length });
     }
     const integrations = await q<any>(ctx.db, 'SELECT key, mode, detail, last_success_at, last_error_at, last_error FROM integration_status ORDER BY key');
@@ -131,7 +150,7 @@ export function appRoutes(ctx: AppContext) {
       me: { personId: p.personId, kind: p.kind, displayName: p.displayName, email: p.email, memberNo: p.memberNo, roles: p.roles, permissions: p.permissions, accessUntil: p.accessUntil, sessionExpiresAt: p.sessionExpiresAt },
       permits, mapAccess: allowed, maps,
       species: await speciesNames(ctx.db),
-      waters: await watersFor(ctx, p, allowed.groups, season),
+      waters: await watersFor(ctx, p, allowed.groups, season, Object.fromEntries(Object.entries(only).map(([g, r]) => [g, r?.waterKeys ?? null]))),
       layerRules: await layerRules(ctx.db),
       settings: {
         permitCheck: await getSetting(ctx.db, 'tour.permit_check'),
@@ -162,7 +181,7 @@ export function appRoutes(ctx: AppContext) {
     const permits = await permitsOf(ctx, p.personId, p.displayName);
     if (!allowedGroups(p, permits).groups.includes(group)) throw new HttpError(403, 'forbidden', 'Diese Karte ist für Ihre Berechtigung nicht freigegeben.');
     const season = await getSetting<number>(ctx.db, 'season.current_year');
-    const b = await mapBundle(ctx, group, season);
+    const b = await mapBundle(ctx, group, season, waterRestriction(p, permits, group));
     if (c.req.header('if-none-match') === `"${b.etag}"`) return c.body(null, 304);
     c.header('ETag', `"${b.etag}"`);
     return c.json(b);
