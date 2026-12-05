@@ -7,6 +7,7 @@ import { createPool, type Db } from './db';
 import { createEventfrogAdapter, type EventfrogAdapter } from './integrations/eventfrog';
 import { createFairgateAdapter, type FairgateAdapter } from './integrations/fairgate';
 import { MailService, PushService } from './integrations/mail';
+import { MemberCrypto } from './member-crypto';
 import { createMyMapsFetcher, type MyMapsFetcher } from './integrations/mymaps';
 import { createWebsiteAdapter, type WebsiteAdapter } from './integrations/website';
 
@@ -53,6 +54,7 @@ export interface AppContext {
   website: WebsiteAdapter;
   mymaps: MyMapsFetcher;
   signer: CredentialSigner;
+  memberCrypto: MemberCrypto;
   now: () => Date;
 }
 
@@ -70,6 +72,7 @@ export function createContext(cfg: Config, overrides: Partial<AppContext> = {}):
     website: overrides.website ?? createWebsiteAdapter(cfg),
     mymaps: overrides.mymaps ?? createMyMapsFetcher(cfg),
     signer: overrides.signer ?? new CredentialSigner(cfg.CREDENTIAL_SIGNING_KEY),
+    memberCrypto: overrides.memberCrypto ?? new MemberCrypto(cfg),
     now: overrides.now ?? (() => new Date()),
   };
   mail ??= new MailService(cfg, db);

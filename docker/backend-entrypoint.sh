@@ -1,6 +1,6 @@
 #!/bin/sh
 # Startet das Backend im Container.
-# - Erzeugt beim ersten Start BETTER_AUTH_SECRET und CREDENTIAL_SIGNING_KEY und legt sie im
+# - Erzeugt beim ersten Start BETTER_AUTH_SECRET, CREDENTIAL_SIGNING_KEY und MEMBER_DATA_KEY und legt sie im
 #   Volume ab (/app-data/secrets.env), damit Sitzungen und Ausweise einen Neustart überstehen.
 #   Werte aus der Umgebung (docker-compose.yml / .env) haben immer Vorrang.
 # - Legt im Demo-Modus die Demo-Daten an (mehrfach ausführbar).
@@ -15,6 +15,10 @@ if [ ! -f "$SECRETS" ]; then
   } > "$SECRETS.tmp"
   chmod 600 "$SECRETS.tmp"
   mv "$SECRETS.tmp" "$SECRETS"
+fi
+# Schlüssel für die verschlüsselten Mitgliederdaten (auch bei bestehenden Installationen einmalig ergänzen)
+if ! grep -q '^MEMBER_DATA_KEY=' "$SECRETS"; then
+  echo "MEMBER_DATA_KEY=$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64'))")" >> "$SECRETS"
 fi
 case "${DEMO_MODE:-false}" in
   true|1)

@@ -3,13 +3,14 @@ import { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { openDayPassShop, TicketScanner } from '../components/DayPass';
+import { MemberLogin } from '../components/MemberLogin';
 import { Banner, Button, Card, ClubLogo, Field, H1, Row, Txt } from '../components/ui';
 import { apiFetch, ApiError } from '../lib/api';
 import { API_URL } from '../lib/config';
 import { useApp } from '../lib/store';
 import { space, useColors } from '../lib/theme';
 
-type Mode = 'email' | 'ticket' | 'access';
+type Mode = 'member' | 'email' | 'ticket' | 'access';
 
 export default function Login() {
   const c = useColors();
@@ -26,6 +27,7 @@ export default function Login() {
   const [demo, setDemo] = useState<{ on: boolean; accounts: any[]; code: string | null }>({ on: false, accounts: [], code: null });
   const [shopUrl, setShopUrl] = useState<string | null>(null);
   const [ticketDirect, setTicketDirect] = useState(false);
+  const [memberLogin, setMemberLogin] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [boughtHint, setBoughtHint] = useState(false);
 
@@ -33,6 +35,7 @@ export default function Login() {
     apiFetch('/public/config').then(async (cfg) => {
       setShopUrl(cfg?.dayPassShopUrl ?? null);
       setTicketDirect(cfg?.ticketLogin === 'ticket_genuegt');
+      if (cfg?.memberLogin) { setMemberLogin(true); setMode((m) => (m === 'email' ? 'member' : m)); }
       if (!cfg?.demoMode) return;
       const accounts = await apiFetch('/demo/accounts').catch(() => []);
       setDemo({ on: true, accounts, code: null });
@@ -108,10 +111,13 @@ export default function Login() {
           ) : null}
           <Card>
             <Row>
-              <Button label="E-Mail" kind={mode === 'email' ? 'primary' : 'secondary'} onPress={() => { setMode('email'); setStep(1); }} style={{ flex: 1 }} />
-              <Button label="Ticketnummer" kind={mode === 'ticket' ? 'primary' : 'secondary'} onPress={() => { setMode('ticket'); setStep(1); }} style={{ flex: 1 }} />
+              {memberLogin ? <Button label="Mitglied" kind={mode === 'member' ? 'primary' : 'secondary'} onPress={() => { setMode('member'); setErr(null); }} style={{ flex: 1 }} testID="login-mode-member" /> : null}
+              <Button label={memberLogin ? 'E-Mail-Code' : 'E-Mail'} kind={mode === 'email' ? 'primary' : 'secondary'} onPress={() => { setMode('email'); setStep(1); setErr(null); }} style={{ flex: 1 }} />
+              <Button label={memberLogin ? 'Ticket' : 'Ticketnummer'} kind={mode === 'ticket' ? 'primary' : 'secondary'} onPress={() => { setMode('ticket'); setStep(1); setErr(null); }} style={{ flex: 1 }} />
             </Row>
-            {mode === 'access' ? (
+            {mode === 'member' ? (
+              <MemberLogin demo={demo.on} onToken={async (token) => { await login(token); router.replace('/'); }} />
+            ) : mode === 'access' ? (
               <>
                 <Txt>Zugangscode vom Vorstand (für Mitglieder ohne E-Mail-Adresse):</Txt>
                 <Field label="Zugangscode" value={access} onChangeText={setAccess} autoCapitalize="characters" autoCorrect={false} testID="access-code" />
@@ -145,10 +151,10 @@ export default function Login() {
                 <Button label="Andere E-Mail / Code erneut anfordern" kind="ghost" onPress={() => setStep(1)} />
               </>
             )}
-            {err ? <Banner kind="error">{err}</Banner> : null}
+            {err && mode !== 'member' ? <Banner kind="error">{err}</Banner> : null}
           </Card>
-          <Button label={mode === 'access' ? 'Zurück zur Anmeldung per E-Mail' : 'Ich habe keine E-Mail-Adresse (Zugangscode)'} kind="ghost" onPress={() => { setMode(mode === 'access' ? 'email' : 'access'); setErr(null); }} />
-          <Txt muted size={14}>Es gibt keine Passwörter. Nach der Anmeldung bleibt die App für längere Zeit angemeldet, damit sie am Wasser auch ohne Empfang funktioniert.</Txt>
+          {mode !== 'member' ? <Button label={mode === 'access' ? 'Zurück zur Anmeldung per E-Mail' : 'Ich habe keine E-Mail-Adresse (Zugangscode)'} kind="ghost" onPress={() => { setMode(mode === 'access' ? 'email' : 'access'); setErr(null); }} /> : null}
+          <Txt muted size={14}>{memberLogin ? 'Mitglieder melden sich mit Vorname.Nachname und ihrem Kennwort an. Gäste mit Tageskarte mit E-Mail-Code oder Ticket. ' : 'Es gibt keine Passwörter. '}Nach der Anmeldung bleibt die App für längere Zeit angemeldet, damit sie am Wasser auch ohne Empfang funktioniert.</Txt>
           {demo.on ? (
             <Card>
               <Txt bold>Demo-Konten (fiktiv)</Txt>
