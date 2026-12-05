@@ -7,6 +7,8 @@ import { createPool, type Db } from './db';
 import { createEventfrogAdapter, type EventfrogAdapter } from './integrations/eventfrog';
 import { createFairgateAdapter, type FairgateAdapter } from './integrations/fairgate';
 import { MailService, PushService } from './integrations/mail';
+import { SmsService } from './integrations/sms';
+import { MemberCrypto } from './member-crypto';
 import { createMyMapsFetcher, type MyMapsFetcher } from './integrations/mymaps';
 import { createWebsiteAdapter, type WebsiteAdapter } from './integrations/website';
 
@@ -47,12 +49,14 @@ export interface AppContext {
   db: Db;
   auth: Auth;
   mail: MailService;
+  sms: SmsService;
   push: PushService;
   fairgate: FairgateAdapter;
   eventfrog: EventfrogAdapter;
   website: WebsiteAdapter;
   mymaps: MyMapsFetcher;
   signer: CredentialSigner;
+  memberCrypto: MemberCrypto;
   now: () => Date;
 }
 
@@ -65,11 +69,13 @@ export function createContext(cfg: Config, overrides: Partial<AppContext> = {}):
     auth: undefined as unknown as Auth,
     mail: undefined as unknown as MailService,
     push: overrides.push ?? new PushService(cfg, db),
+    sms: overrides.sms ?? new SmsService(cfg, db),
     fairgate: overrides.fairgate ?? createFairgateAdapter(cfg),
     eventfrog: overrides.eventfrog ?? createEventfrogAdapter(cfg),
     website: overrides.website ?? createWebsiteAdapter(cfg),
     mymaps: overrides.mymaps ?? createMyMapsFetcher(cfg),
     signer: overrides.signer ?? new CredentialSigner(cfg.CREDENTIAL_SIGNING_KEY),
+    memberCrypto: overrides.memberCrypto ?? new MemberCrypto(cfg),
     now: overrides.now ?? (() => new Date()),
   };
   mail ??= new MailService(cfg, db);

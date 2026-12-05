@@ -111,6 +111,7 @@ export async function anonymizePerson(ctx: AppContext, personId: string, actor: 
       await q(c, 'DELETE FROM "account" WHERE "userId"=$1', [p.auth_user_id]);
       await q(c, 'DELETE FROM "user" WHERE id=$1', [p.auth_user_id]);
     }
+    await q(c, 'DELETE FROM member_login WHERE person_id=$1', [personId]);
     await q(c, `UPDATE person SET email=NULL, display_name=$2, member_no=NULL, eventfrog_email=NULL, auth_user_id=NULL, fairgate_id=NULL, eligible=false, anonymized_at=now(), updated_at=now() WHERE id=$1`,
       [personId, p.kind === 'guest' ? 'Gast (anonymisiert)' : 'Person (anonymisiert)']);
     await q(c, `UPDATE guest_order SET email='anonymisiert', buyer_name=NULL WHERE person_id=$1`, [personId]);

@@ -68,9 +68,22 @@
         await start();
       } catch (e) { toast(e.message); }
     }
+    const user = h('input', { autocomplete: 'username', placeholder: 'vorname.nachname' });
+    const pw = h('input', { type: 'password', autocomplete: 'current-password' });
+    async function pwLogin() {
+      try {
+        const r = await api('/auth/member/login', { body: { login: user.value, password: pw.value, device: 'Admin-Web' } });
+        S.token = r.token; try { sessionStorage.setItem('fvw_admin_token', r.token); } catch (e) { /* */ }
+        await start();
+      } catch (e) { toast(e.message); }
+    }
+    const pwBox = h('details', { style: 'margin-top:16px' }, h('summary', {}, 'Mit Benutzername und Kennwort anmelden'),
+      field('Benutzername (Vorname.Nachname)', user), field('Kennwort', pw),
+      h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn primary', onclick: pwLogin }, 'Anmelden')),
+      h('p', { class: 'muted' }, 'Das Kennwort wird beim ersten Mal in der App gesetzt.'));
     mount(h('div', { class: 'login panel' }, h('h1', {}, 'Anmeldung Vorstand/Admin'),
-      h('p', { class: 'muted' }, 'Anmeldung mit Einmal-Code an die in Fairgate hinterlegte E-Mail. Es gibt keine Passwörter.'),
-      field('E-Mail', email), h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn primary', onclick: request }, 'Code anfordern')), info, step2,
+      h('p', { class: 'muted' }, 'Anmeldung mit Einmal-Code an die in Fairgate hinterlegte E-Mail oder mit Benutzername und Kennwort.'),
+      field('E-Mail', email), h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn primary', onclick: request }, 'Code anfordern')), info, step2, pwBox,
       S.demo ? h('p', { class: 'note' }, 'Demo-Konto: vorstand@demo.fvw.invalid') : null));
   }
 
@@ -79,7 +92,7 @@
     ['Übersicht', [['uebersicht', 'Übersicht'], ['entscheide', 'Offene Entscheide']]],
     ['Karten & Regeln', [['karten', 'Kartenversionen'], ['befunde', 'Importbefunde'], ['regeln', 'Köderregeln'], ['sperrzeiten', 'Sperrzeiten'], ['gewaesser', 'Gewässer'], ['arten', 'Fischarten']]],
     ['Fangbuch', [['faenge', 'Fänge (alle)'], ['ruecklauf', 'Rücklaufquote'], ['konflikte', 'Sync-Konflikte']]],
-    ['Patente & Personen', [['patente', 'Patentarten & Patente'], ['personen', 'Personen & Rollen']]],
+    ['Patente & Personen', [['patente', 'Patentarten & Patente'], ['personen', 'Personen & Rollen'], ['mitgliederliste', 'Mitgliederliste importieren']]],
     ['Inhalte', [['news', 'News & Gewässerzustand'], ['termine', 'Termine'], ['meldungen', 'Meldungen'], ['kontrollen', 'Kontrollen']]],
     ['Betrieb', [['integrationen', 'Integrationen'], ['postausgang', 'Postausgang'], ['einstellungen', 'Einstellungen'], ['datenschutz', 'Datenschutz & Löschung'], ['protokoll', 'Protokoll']]],
   ];
@@ -340,9 +353,9 @@
     const d = await api('/admin/persons');
     const roleLabel = { member: 'Mitglied', warden: 'Aufseher', admin: 'Vorstand/Admin', guest: 'Gast' };
     mount(h('h1', {}, 'Personen & Rollen'),
-      h('p', { class: 'muted' }, `Mitgliederdaten kommen aus Fairgate (führende Quelle) und werden hier nicht gepflegt. Rollenquelle: «${d.roleSource === 'fairgate' ? 'Fairgate-Gruppe' : 'in der App gepflegt'}» (O23, unter Einstellungen änderbar).`),
+      h('p', { class: 'muted' }, `Mitgliederdaten kommen aus Fairgate oder aus der importierten Mitgliederliste und werden hier nicht gepflegt. Rollenquelle: «${d.roleSource === 'fairgate' ? 'Fairgate-Gruppe' : 'in der App gepflegt'}» (O23, unter Einstellungen änderbar).`),
       h('div', { class: 'row', style: 'margin-bottom:10px' }, btn('Fairgate-Abgleich jetzt', async () => { const r = await api('/admin/integrations/fairgate/run', { body: {} }); toast(r.message || `${r.total} Kontakte`); go(); }), btn('Eventfrog-Abgleich jetzt', async () => { const r = await api('/admin/integrations/eventfrog/run', { body: {} }); toast(r.message || `${r.total} Tickets, ${r.created} neue Tageskarten`); go(); })),
-      table([['Name', (p) => p.display_name], ['Art', (p) => (p.kind === 'guest' ? 'Gast' : 'Mitglied')], ['E-Mail', (p) => p.email || '–'], ['Nr.', (p) => p.member_no || '–'], ['Fairgate-Status', (p) => p.fairgate_status || '–'], ['Zugang', (p) => (p.anonymized_at ? 'anonymisiert' : p.eligible ? statusPill('aktiv') : statusPill('gesperrt'))], ['Rollen', (p) => p.effectiveRoles.map((r) => roleLabel[r]).join(', ')], ['Zusatzrechte', (p) => p.extra_permissions.join(', ') || '–'],
+      table([['Name', (p) => p.display_name], ['Art', (p) => (p.kind === 'guest' ? 'Gast' : 'Mitglied')], ['E-Mail', (p) => p.email || (p.memberLogin && p.memberLogin.email) || '–'], ['Nr.', (p) => p.member_no || '–'], ['Benutzername', (p) => (p.memberLogin ? h('span', { class: 'mono' }, p.memberLogin.login) : '–')], ['Kennwort', (p) => (!p.memberLogin ? '–' : p.memberLogin.locked ? statusPill('gesperrt') : p.memberLogin.passwordSetAt ? `gesetzt ${fmtDate(p.memberLogin.passwordSetAt)}` : h('span', { class: 'pill warn' }, 'noch nicht'))], ['Fairgate-Status', (p) => p.fairgate_status || '–'], ['Zugang', (p) => (p.anonymized_at ? 'anonymisiert' : p.eligible ? statusPill('aktiv') : statusPill('gesperrt'))], ['Rollen', (p) => p.effectiveRoles.map((r) => roleLabel[r]).join(', ')], ['Zusatzrechte', (p) => p.extra_permissions.join(', ') || '–'],
         ['', (p) => p.anonymized_at ? null : h('div', { class: 'row' },
           p.kind === 'member' ? btn('Rollen', async () => {
             const r = prompt('Rollen (warden, admin – kommagetrennt, leer = nur Mitglied):', p.roles.join(', ')); if (r === null) return;
@@ -350,8 +363,48 @@
             const res = await api(`/admin/persons/${p.id}/roles`, { method: 'PUT', body: { roles: r.split(',').map((x) => x.trim()).filter(Boolean), extraPermissions: extra.split(',').map((x) => x.trim()).filter(Boolean), revokedPermissions: p.revoked_permissions } });
             toast(res.note || 'Gespeichert und protokolliert'); go();
           }) : null,
+          p.memberLogin && p.eligible ? btn(p.memberLogin.passwordSetAt ? 'Kennwort zurücksetzen' : 'Code für erste Anmeldung', async () => {
+            if (!confirm(`Code für ${p.display_name} erstellen? Ein bisheriges Kennwort gilt, bis der Code verwendet wird.`)) return;
+            const r = await api(`/admin/persons/${p.id}/password-reset`, { body: {} });
+            alert(`Rücksetz-Code für ${r.login}: ${r.code}\nGültig ${r.validDays} Tage. Bitte persönlich oder telefonisch übergeben.\n\nIn der App: «Erstes Mal hier?» (Name + Strasse) bzw. «Kennwort vergessen?», dann «Ich habe schon einen Code».`);
+            go();
+          }) : null,
           p.kind === 'member' && p.eligible ? btn('Zugangscode (ohne E-Mail)', async () => { const r = await api(`/admin/persons/${p.id}/access-code`, { body: {} }); alert(`Einmal-Zugangscode: ${r.code}\nGültig ${r.validDays} Tage. Bitte persönlich übergeben.`); }) : null,
           btn('Sitzungen beenden', async () => { const r = await api(`/admin/persons/${p.id}/revoke-sessions`, { body: {} }); toast(`${r.revoked} Sitzung(en) beendet`); }))]], d.persons));
+  };
+
+  VIEWS.mitgliederliste = async () => {
+    const file = h('input', { type: 'file', accept: '.xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv' });
+    const deact = h('input', { type: 'checkbox', checked: true, style: 'width:auto;min-height:0' });
+    const out = h('div');
+    async function send(apply) {
+      if (!file.files[0]) { toast('Bitte zuerst eine Datei wählen.'); return; }
+      const fd = new FormData();
+      fd.set('file', file.files[0]); fd.set('apply', String(apply)); fd.set('deactivateMissing', String(deact.checked));
+      const r = await api('/admin/members/import', { body: fd });
+      const fieldLabel = { firstName: 'Vorname', lastName: 'Nachname', street: 'Strasse', email: 'E-Mail', phone: 'Handy', memberNo: 'Mitgliedernummer', login: 'Benutzername' };
+      out.replaceChildren(h('div', { class: 'panel' },
+        h('h2', {}, apply ? 'Import ausgeführt' : 'Vorschau (noch nichts gespeichert)'),
+        h('p', {}, `Erkannte Spalten (Überschrift in Zeile ${r.headerRow}): `, Object.entries(r.columns).map(([k, v]) => `${fieldLabel[k]} = «${v}»`).join(', ')),
+        h('div', { class: 'grid' }, [['Mitglieder in der Datei', r.total], ['neu', r.created], ['aktualisiert', r.updated], ['wieder freigeschaltet', r.reactivated], ['werden gesperrt (nicht mehr in der Liste)', deact.checked ? r.missingCount : 0], ['Zeilen mit Problemen', r.errors.length]].map(([l, v]) => h('div', { class: 'kpi' }, h('b', {}, v), h('span', {}, l)))),
+        r.duplicates.length ? [h('h3', {}, 'Doppelte Namen'), h('p', { class: 'muted' }, 'Diese Mitglieder heissen gleich wie ein anderes Mitglied und erhalten einen Benutzernamen mit Zahl. Bitte den Betroffenen ihren Benutzernamen mitteilen (oder in der Datei eine Spalte «Benutzername» ergänzen).'),
+          table([['Zeile', (d) => d.row], ['Benutzername', (d) => h('span', { class: 'mono' }, d.login)]], r.duplicates)] : null,
+        r.errors.length ? [h('h3', {}, 'Zeilen mit Problemen'), table([['Zeile', (e) => e.row], ['Problem', (e) => e.message]], r.errors)] : null,
+        !apply ? h('div', { class: 'row', style: 'margin-top:12px' }, btn('Jetzt importieren', () => send(true), 'primary')) : h('p', {}, h('a', { href: '#personen' }, 'Zur Personenliste'))));
+    }
+    mount(h('h1', {}, 'Mitgliederliste importieren'),
+      h('div', { class: 'panel' },
+        h('p', {}, 'Excel-Datei (.xlsx) oder CSV mit allen Mitgliedern, die die App nutzen dürfen. Eine Zeile pro Mitglied, erste Zeile mit Überschriften:'),
+        h('ul', {}, h('li', {}, h('b', {}, 'Vorname'), ', ', h('b', {}, 'Nachname'), ' und ', h('b', {}, 'Strasse'), ' (mit oder ohne Hausnummer) – Pflicht'),
+          h('li', {}, h('b', {}, 'E-Mail'), ' – empfohlen: an diese Adresse geht der Code für die erste Anmeldung und für «Kennwort vergessen». Ohne E-Mail stellt der Vorstand den Code aus.'),
+          h('li', {}, h('b', {}, 'Handy'), ' – für den Code per SMS (wird genutzt, sobald ein SMS-Anbieter eingerichtet ist), z. B. 079 123 45 67'),
+          h('li', {}, h('b', {}, 'Mitgliedernummer'), ' – empfohlen, damit ein Mitglied auch nach Namens- oder Adressänderung wiedererkannt wird'),
+          h('li', {}, h('b', {}, 'Benutzername'), ' – optional, sonst automatisch vorname.nachname')),
+        h('p', { class: 'muted' }, 'Namen, Strassen, E-Mail-Adressen und Handynummern werden verschlüsselt gespeichert. Bestehende Kennwörter bleiben beim erneuten Import erhalten.'),
+        field('Datei', file),
+        h('label', { style: 'display:flex;gap:8px;align-items:center;margin-top:10px' }, deact, 'Mitglieder, die nicht mehr in der Liste stehen, sperren (Austritt)'),
+        h('div', { class: 'row', style: 'margin-top:12px' }, btn('Vorschau anzeigen', () => send(false), 'primary'))),
+      out);
   };
 
   VIEWS.news = async () => {

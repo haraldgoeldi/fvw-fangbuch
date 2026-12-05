@@ -15,6 +15,8 @@ const schema = z.object({
   BETTER_AUTH_SECRET: z.string().min(32, 'BETTER_AUTH_SECRET muss mindestens 32 Zeichen lang sein'),
   /** Ed25519-Schlüssel (PKCS8, base64) zum Signieren der Patent-/Tageskarten-Ausweise. */
   CREDENTIAL_SIGNING_KEY: optStr,
+  /** Schlüssel (base64, 32 Byte) für die verschlüsselte Ablage importierter Mitgliederdaten. Leer = aus BETTER_AUTH_SECRET abgeleitet. */
+  MEMBER_DATA_KEY: optStr,
   /** Sitzungsdauer in Tagen (offen O9; AD nennt als Beispiel 6–12 Monate). */
   SESSION_DAYS: z.coerce.number().int().min(1).max(730).default(180),
   STORAGE_DIR: z.string().default('./storage'),
@@ -40,6 +42,9 @@ const schema = z.object({
   MAIL_MODE: z.enum(['draft', 'smtp']).default('draft'),
   SMTP_URL: optStr,
   MAIL_FROM: z.string().default('Fischereiverein Werdenberg <noreply@example.invalid>'),
+
+  /** SMS für den Anmelde-Code: off | draft (nur Postausgang). Ein echter Anbieter folgt. */
+  SMS_MODE: z.enum(['off', 'draft']).default('off'),
 
   PUSH_MODE: z.enum(['off', 'draft', 'expo']).default('draft'),
   EXPO_ACCESS_TOKEN: optStr,

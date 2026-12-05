@@ -8,6 +8,8 @@ import { one, q, tx } from '../db';
 import { INTEGRATION_LABELS } from '../integrations/status';
 import { getAllSettings, getSetting, setSetting, validateSetting } from '../settings';
 import { createAccessCode, newCredentialCode, syncGuestOrders, syncMembers } from '../services/accounts';
+import { importMembers } from '../services/member-import';
+import { adminResetCode, memberLoginInfo } from '../services/member-login';
 import { deleteNews, newsDto, newsInput, saveNews, syncEvents } from '../services/content';
 import { activateVersion, activeAnalysis, checkNetworkLinks, closureDto, decideIssue, importVersion, invalidateBundles, layerRules, rejectVersion, rollback, versionReport } from '../services/maps';
 import { anonymizePerson, applyRetention, returnRates } from '../services/returns';
@@ -212,7 +214,8 @@ export function adminRoutes(ctx: AppContext) {
     const rows = await q<any>(ctx.db, `SELECT id, kind, email, display_name, member_no, fairgate_status, fairgate_groups, eligible, roles, extra_permissions, revoked_permissions, source, last_sync_at, anonymized_at, auth_user_id IS NOT NULL AS has_login
       FROM person ORDER BY kind, display_name LIMIT 2000`);
     const out = [];
-    for (const p of rows) out.push({ ...p, effectiveRoles: await rolesOf(ctx.db, p) });
+    const logins = await memberLoginInfo(ctx);
+    for (const p of rows) out.push({ ...p, effectiveRoles: await rolesOf(ctx.db, p), memberLogin: logins.get(p.id) ?? null });
     return c.json({ persons: out, permissions: ALL_PERMISSIONS, roleSource: await getSetting(ctx.db, 'roles.source') });
   });
   r.put('/persons/:id/roles', requirePerm('admin.roles'), async (c) => {
@@ -227,6 +230,17 @@ export function adminRoutes(ctx: AppContext) {
     await audit(ctx.db, actorOf(p), 'berechtigung_geaendert', 'person', c.req.param('id'), { vorher: { roles: before.roles, extra: before.extra_permissions, entzogen: before.revoked_permissions }, nachher: b });
     return c.json({ ok: true, note: (await getSetting(ctx.db, 'roles.source')) === 'fairgate' ? 'Hinweis: Rollenquelle ist Fairgate – App-Rollen sind derzeit nicht wirksam.' : undefined });
   });
+  // Mitgliederliste (Excel/CSV): apply=false zeigt nur die Vorschau
+  r.post('/members/import', requirePerm('admin.members'), async (c) => {
+    const form = await c.req.formData();
+    const file = form.get('file');
+    if (!(file instanceof File)) throw new HttpError(400, 'invalid', 'Bitte eine Excel- oder CSV-Datei wählen.');
+    if (file.size > 5 * 1024 * 1024) throw new HttpError(400, 'too_large', 'Die Datei ist zu gross (höchstens 5 MB).');
+    return c.json(await importMembers(ctx, Buffer.from(await file.arrayBuffer()), file.name, {
+      apply: form.get('apply') === 'true', deactivateMissing: form.get('deactivateMissing') !== 'false', actor: actorOf(principal(c)),
+    }));
+  });
+  r.post('/persons/:id/password-reset', requirePerm('admin.members'), async (c) => c.json(await adminResetCode(ctx, c.req.param('id'), actorOf(principal(c)))));
   r.post('/persons/:id/access-code', requirePerm('admin.members'), async (c) => c.json(await createAccessCode(ctx, c.req.param('id'), actorOf(principal(c)))));
   r.post('/persons/:id/anonymize', requirePerm('admin.members'), async (c) => {
     const b = z.object({ reason: z.string().trim().min(3).max(300) }).parse(await c.req.json());
