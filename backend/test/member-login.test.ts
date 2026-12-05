@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { q } from '../src/db';
 import { hashPassword, loginNameOf, nameKey, streetKey, verifyPassword } from '../src/member-crypto';
+import { normalizePhone } from '../src/integrations/sms';
 import { interpret, parseCsv, parseXlsx } from '../src/services/member-import';
 import { api, login, setup, type T } from './helpers';
 
@@ -42,11 +43,11 @@ const post = (path: string, body: unknown, token: string | null = null) => api(t
 
 const LIST = [
   ['Mitgliederliste FVW 2027'],
-  ['Vorname', 'Nachname', 'Strasse', 'E-Mail', 'Mitglieder-Nr.'],
-  ['Hans', 'Müller', 'Bahnhofstrasse 12a', 'hans.mueller@beispiel.invalid', 101],
-  ['Anna', 'Keller', 'Im Feld 3', '', 102],
-  ['Hans', 'Müller', 'Seestrasse 1', '', 103],
-  ['', 'Ohnevorname', 'Weg 1', '', 104],
+  ['Vorname', 'Nachname', 'Strasse', 'E-Mail', 'Mitglieder-Nr.', 'Handy'],
+  ['Hans', 'Müller', 'Bahnhofstrasse 12a', 'hans.mueller@beispiel.invalid', 101, ''],
+  ['Anna', 'Keller', 'Im Feld 3', '', 102, '079 123 45 67'],
+  ['Hans', 'Müller', 'Seestrasse 1', '', 103, ''],
+  ['', 'Ohnevorname', 'Weg 1', '', 104, ''],
 ];
 
 describe('Hilfsfunktionen', () => {
@@ -57,6 +58,8 @@ describe('Hilfsfunktionen', () => {
     expect(streetKey('Bahnhofstr. 12a')).toBe(streetKey('bahnhofstrasse'));
     expect(streetKey('Bahnhofstraße 7')).toBe(streetKey('Bahnhof Strasse'));
     expect(streetKey('Im Feld 3')).toBe('imfeld');
+    expect(['079 123 45 67', '+41 79 123 45 67', '0041791234567', '791234567', '41791234567'].map(normalizePhone)).toEqual(Array(5).fill('+41791234567'));
+    expect(normalizePhone('123')).toBeNull();
   });
   it('Kennwort-Hash ist gesalzen, einweg und prüfbar', async () => {
     const a = await hashPassword('Forelle-im-Kanal');
@@ -132,13 +135,20 @@ describe('Anmeldung mit Vorname.Nachname', () => {
     const r = await post('/auth/member/login', { login: 'hans.mueller', password: 'irgendwas123' });
     expect(r.data.error).toBe('password_not_set');
   });
-  it('Strasse ohne Nummer prüfen, Kennwort setzen, App nutzen', async () => {
+  const mailCode = async (to: string) => {
+    const mails = (await api(t, null, `/api/demo/mailbox?email=${encodeURIComponent(to)}`)).data;
+    return /lautet: (\d{6})/.exec(mails[0].body)![1];
+  };
+  it('Strasse ohne Nummer prüfen, Code aus der E-Mail, Kennwort setzen, App nutzen', async () => {
     const s = await post('/auth/member/verify-street', { login: 'Hans.Müller', street: 'bahnhofstr.' });
     expect(s.status).toBe(200);
-    expect(s.data.firstName).toBe('Hans');
-    const weak = await post('/auth/member/set-password', { setupToken: s.data.setupToken, password: 'mueller99' });
+    expect(s.data).toMatchObject({ next: 'code', channel: 'email', firstName: 'Hans', hint: 'h…@b….invalid' });
+    const code = await mailCode('hans.mueller@beispiel.invalid');
+    // ohne Code geht nichts
+    expect((await post('/auth/member/reset', { login: 'hans.mueller', code: '123456', password: 'Aesche&Aal2027' })).status).toBe(400);
+    const weak = await post('/auth/member/reset', { login: 'hans.mueller', code, password: 'mueller99' });
     expect(weak.data.error).toBe('weak_password');
-    const ok = await post('/auth/member/set-password', { setupToken: s.data.setupToken, password: 'Aesche&Aal2027', device: 'test' });
+    const ok = await post('/auth/member/reset', { login: 'hans.mueller', code, password: 'Aesche&Aal2027', device: 'test' });
     expect(ok.status).toBe(200);
     token = ok.data.token;
     const boot = await api(t, token, '/api/app/bootstrap');
@@ -155,13 +165,27 @@ describe('Anmeldung mit Vorname.Nachname', () => {
     const r = await post('/auth/member/login', { login: 'HANS.MUELLER', password: 'Aesche&Aal2027' });
     expect(r.status).toBe(200);
   });
-  it('sperrt nach 5 Fehlversuchen für 15 Minuten', async () => {
+  it('ohne E-Mail in der Liste: Code vom Vorstand für die erste Anmeldung; danach Sperre nach 5 Fehlversuchen', async () => {
     const s = await post('/auth/member/verify-street', { login: 'hans.mueller2', street: 'Seestrasse 1' });
-    await post('/auth/member/set-password', { setupToken: s.data.setupToken, password: 'Barsch-am-See-1' });
+    expect(s.data).toMatchObject({ next: 'vorstand' });
+    const pid = (await q<any>(t.ctx.db, `SELECT id FROM person WHERE display_name='Hans Müller' AND member_no='103'`))[0].id;
+    const c = await api(t, admin, `/api/admin/persons/${pid}/password-reset`, { body: {} });
+    expect(c.data.login).toBe('hans.mueller2');
+    expect((await post('/auth/member/reset', { login: 'hans.mueller2', code: c.data.code, password: 'Barsch-am-See-1' })).status).toBe(200);
     for (let i = 0; i < 5; i++) await post('/auth/member/login', { login: 'hans.mueller2', password: `falsch-${i}-xyz` });
     const r = await post('/auth/member/login', { login: 'hans.mueller2', password: 'Barsch-am-See-1' });
     expect(r.status).toBe(429);
     await q(t.ctx.db, `UPDATE member_login SET locked_until=NULL`);
+  });
+  it('mit SMS-Anbieter: Code für die erste Anmeldung geht per SMS an das Handy', async () => {
+    (t.ctx.cfg as any).SMS_MODE = 'draft';
+    try {
+      const s = await post('/auth/member/verify-street', { login: 'anna.keller', street: 'Im Feld' });
+      expect(s.data).toMatchObject({ next: 'code', channel: 'sms', hint: '+41 … 67' });
+      const sms = await q<any>(t.ctx.db, `SELECT body FROM mail_outbox WHERE kind='sms' AND to_addr='+41791234567' ORDER BY created_at DESC LIMIT 1`);
+      const code = /lautet (\d{6})/.exec(sms[0].body)![1];
+      expect((await post('/auth/member/reset', { login: 'anna.keller', code, password: 'Egli-im-Netz-77' })).status).toBe(200);
+    } finally { (t.ctx.cfg as any).SMS_MODE = 'off'; }
   });
   it('Kennwort vergessen: Code per E-Mail, altes Kennwort danach ungültig, andere Geräte abgemeldet', async () => {
     const f = await post('/auth/member/forgot', { login: 'hans.mueller' });

@@ -363,10 +363,10 @@
             const res = await api(`/admin/persons/${p.id}/roles`, { method: 'PUT', body: { roles: r.split(',').map((x) => x.trim()).filter(Boolean), extraPermissions: extra.split(',').map((x) => x.trim()).filter(Boolean), revokedPermissions: p.revoked_permissions } });
             toast(res.note || 'Gespeichert und protokolliert'); go();
           }) : null,
-          p.memberLogin && p.eligible ? btn('Kennwort zurücksetzen', async () => {
-            if (!confirm(`Rücksetz-Code für ${p.display_name} erstellen? Das bisherige Kennwort gilt, bis der Code verwendet wird.`)) return;
+          p.memberLogin && p.eligible ? btn(p.memberLogin.passwordSetAt ? 'Kennwort zurücksetzen' : 'Code für erste Anmeldung', async () => {
+            if (!confirm(`Code für ${p.display_name} erstellen? Ein bisheriges Kennwort gilt, bis der Code verwendet wird.`)) return;
             const r = await api(`/admin/persons/${p.id}/password-reset`, { body: {} });
-            alert(`Rücksetz-Code für ${r.login}: ${r.code}\nGültig ${r.validDays} Tage. Bitte persönlich oder telefonisch übergeben.\n\nIn der App: «Kennwort vergessen?» → «Ich habe schon einen Code».`);
+            alert(`Rücksetz-Code für ${r.login}: ${r.code}\nGültig ${r.validDays} Tage. Bitte persönlich oder telefonisch übergeben.\n\nIn der App: «Erstes Mal hier?» (Name + Strasse) bzw. «Kennwort vergessen?», dann «Ich habe schon einen Code».`);
             go();
           }) : null,
           p.kind === 'member' && p.eligible ? btn('Zugangscode (ohne E-Mail)', async () => { const r = await api(`/admin/persons/${p.id}/access-code`, { body: {} }); alert(`Einmal-Zugangscode: ${r.code}\nGültig ${r.validDays} Tage. Bitte persönlich übergeben.`); }) : null,
@@ -382,7 +382,7 @@
       const fd = new FormData();
       fd.set('file', file.files[0]); fd.set('apply', String(apply)); fd.set('deactivateMissing', String(deact.checked));
       const r = await api('/admin/members/import', { body: fd });
-      const fieldLabel = { firstName: 'Vorname', lastName: 'Nachname', street: 'Strasse', email: 'E-Mail', memberNo: 'Mitgliedernummer', login: 'Benutzername' };
+      const fieldLabel = { firstName: 'Vorname', lastName: 'Nachname', street: 'Strasse', email: 'E-Mail', phone: 'Handy', memberNo: 'Mitgliedernummer', login: 'Benutzername' };
       out.replaceChildren(h('div', { class: 'panel' },
         h('h2', {}, apply ? 'Import ausgeführt' : 'Vorschau (noch nichts gespeichert)'),
         h('p', {}, `Erkannte Spalten (Überschrift in Zeile ${r.headerRow}): `, Object.entries(r.columns).map(([k, v]) => `${fieldLabel[k]} = «${v}»`).join(', ')),
@@ -396,10 +396,11 @@
       h('div', { class: 'panel' },
         h('p', {}, 'Excel-Datei (.xlsx) oder CSV mit allen Mitgliedern, die die App nutzen dürfen. Eine Zeile pro Mitglied, erste Zeile mit Überschriften:'),
         h('ul', {}, h('li', {}, h('b', {}, 'Vorname'), ', ', h('b', {}, 'Nachname'), ' und ', h('b', {}, 'Strasse'), ' (mit oder ohne Hausnummer) – Pflicht'),
-          h('li', {}, h('b', {}, 'E-Mail'), ' – empfohlen, damit Mitglieder ihr Kennwort selbst zurücksetzen können'),
+          h('li', {}, h('b', {}, 'E-Mail'), ' – empfohlen: an diese Adresse geht der Code für die erste Anmeldung und für «Kennwort vergessen». Ohne E-Mail stellt der Vorstand den Code aus.'),
+          h('li', {}, h('b', {}, 'Handy'), ' – für den Code per SMS (wird genutzt, sobald ein SMS-Anbieter eingerichtet ist), z. B. 079 123 45 67'),
           h('li', {}, h('b', {}, 'Mitgliedernummer'), ' – empfohlen, damit ein Mitglied auch nach Namens- oder Adressänderung wiedererkannt wird'),
           h('li', {}, h('b', {}, 'Benutzername'), ' – optional, sonst automatisch vorname.nachname')),
-        h('p', { class: 'muted' }, 'Namen, Strassen und E-Mail-Adressen werden verschlüsselt gespeichert. Bestehende Kennwörter bleiben beim erneuten Import erhalten.'),
+        h('p', { class: 'muted' }, 'Namen, Strassen, E-Mail-Adressen und Handynummern werden verschlüsselt gespeichert. Bestehende Kennwörter bleiben beim erneuten Import erhalten.'),
         field('Datei', file),
         h('label', { style: 'display:flex;gap:8px;align-items:center;margin-top:10px' }, deact, 'Mitglieder, die nicht mehr in der Liste stehen, sperren (Austritt)'),
         h('div', { class: 'row', style: 'margin-top:12px' }, btn('Vorschau anzeigen', () => send(false), 'primary'))),

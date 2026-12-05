@@ -1,4 +1,4 @@
-import { randomBytes, randomInt } from 'node:crypto';
+import { randomInt } from 'node:crypto';
 import { audit, type Actor } from '../audit';
 import { HttpError, revokeSessions } from '../authz';
 import type { AppContext } from '../context';
@@ -8,15 +8,15 @@ import { rateLimit, sha256 } from './accounts';
 
 /**
  * Anmeldung für Mitglieder aus der importierten Mitgliederliste:
- *  1. Erstes Mal: Benutzername (Vorname.Nachname) + Strasse ohne Hausnummer → kurzlebiger Einrichtungs-Schlüssel
- *  2. Kennwort setzen → angemeldet
+ *  1. Erstes Mal: Benutzername (Vorname.Nachname) + Strasse ohne Hausnummer
+ *  2. Code an die E-Mail aus der Mitgliederliste (ohne E-Mail: Code vom Vorstand)
+ *  3. Code + neues Kennwort → angemeldet
  *  3. Danach: Benutzername + Kennwort
  *  Kennwort vergessen: Code per E-Mail (falls in der Liste) oder Rücksetz-Code vom Vorstand.
  */
 
 const MAX_FAILS = 5;
 const LOCK_MINUTES = 15;
-const SETUP_MINUTES = 15;
 const RESET_MAIL_MINUTES = 30;
 const RESET_ADMIN_DAYS = 7;
 export const MIN_PASSWORD = 8;
@@ -25,7 +25,7 @@ const GENERIC_LOGIN = 'Benutzername oder Kennwort ist falsch.';
 const GENERIC_STREET = 'Benutzername oder Strasse stimmen nicht mit der Mitgliederliste überein.';
 
 interface Row { person_id: string; data_enc: string; street_key: string | null; password_hash: string | null; failed_attempts: number; locked_until: string | null;
-  setup_token_hash: string | null; setup_expires_at: string | null; reset_code_hash: string | null; reset_expires_at: string | null; reset_attempts: number;
+  reset_code_hash: string | null; reset_expires_at: string | null; reset_attempts: number;
   eligible: boolean; anonymized_at: string | null; auth_user_id: string | null; display_name: string }
 
 async function findByLogin(ctx: AppContext, login: string): Promise<Row | null> {
@@ -111,24 +111,33 @@ export async function verifyStreet(ctx: AppContext, login: string, street: strin
   if (r.password_hash) {
     throw new HttpError(409, 'password_already_set', 'Für dieses Konto ist schon ein Kennwort gesetzt. Bitte normal anmelden oder «Kennwort vergessen» wählen.');
   }
-  const token = randomBytes(24).toString('base64url');
-  await q(ctx.db, `UPDATE member_login SET failed_attempts=0, locked_until=NULL, setup_token_hash=$2, setup_expires_at=now() + ($3 || ' minutes')::interval WHERE person_id=$1`,
-    [r.person_id, sha256(token), String(SETUP_MINUTES)]);
+  await q(ctx.db, `UPDATE member_login SET failed_attempts=0, locked_until=NULL WHERE person_id=$1`, [r.person_id]);
   const d = ctx.memberCrypto.decrypt(r.data_enc);
-  return { setupToken: token, firstName: d.firstName as string, validMinutes: SETUP_MINUTES };
+  // Zweite Prüfung: Code an das Handy (SMS, sobald ein Anbieter eingerichtet ist), sonst an die E-Mail aus der
+  // Mitgliederliste. Ohne beides stellt der Vorstand den Code aus.
+  const channel = ctx.sms.enabled && d.phone ? 'sms' : d.email ? 'email' : null;
+  if (!channel) return { next: 'vorstand' as const, firstName: d.firstName as string };
+  await sendCode(ctx, r.person_id, d, 'erstanmeldung', channel);
+  return { next: 'code' as const, channel, firstName: d.firstName as string, hint: channel === 'sms' ? maskPhone(d.phone) : maskEmail(d.email), validMinutes: RESET_MAIL_MINUTES };
 }
+const maskPhone = (p: string) => `${p.slice(0, 3)} … ${p.slice(-2)}`;
 
-export async function setInitialPassword(ctx: AppContext, setupToken: string, password: string, device: string | null) {
-  rateLimit('setpw', ctx.cfg.DEMO_MODE ? 2000 : 100, 15 * 60_000);
-  const r = await one<Row>(ctx.db, `SELECT m.*, p.eligible, p.anonymized_at, p.auth_user_id, p.display_name FROM member_login m JOIN person p ON p.id = m.person_id
-    WHERE m.setup_token_hash = $1 AND m.setup_expires_at > now()`, [sha256(setupToken)]);
-  if (!r || !r.eligible || r.anonymized_at) throw new HttpError(400, 'setup_expired', 'Die Prüfung ist abgelaufen. Bitte Benutzername und Strasse nochmals eingeben.');
-  if (r.password_hash) throw new HttpError(409, 'password_already_set', 'Für dieses Konto ist schon ein Kennwort gesetzt.');
-  const d = ctx.memberCrypto.decrypt(r.data_enc);
-  checkPasswordRules(password, [nameKey(d.firstName), nameKey(d.lastName), streetKey(d.street)]);
-  await q(ctx.db, `UPDATE member_login SET password_hash=$2, password_set_at=now(), setup_token_hash=NULL, setup_expires_at=NULL, updated_at=now() WHERE person_id=$1`, [r.person_id, await hashPassword(password)]);
-  await audit(ctx.db, { personId: r.person_id, label: r.display_name }, 'kennwort_gesetzt', 'person', r.person_id, null);
-  return createSessionFor(ctx, r, 'kennwort_eingerichtet', device);
+const maskEmail = (e: string) => e.replace(/^(.)[^@]*(@.).*?(\.[^.]+)$/, '$1…$2…$3');
+
+async function sendCode(ctx: AppContext, personId: string, d: any, purpose: 'erstanmeldung' | 'zuruecksetzen', channel: 'sms' | 'email' = 'email') {
+  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  await q(ctx.db, `UPDATE member_login SET reset_code_hash=$2, reset_expires_at=now() + ($3 || ' minutes')::interval, reset_attempts=0 WHERE person_id=$1`,
+    [personId, sha256(code), String(RESET_MAIL_MINUTES)]);
+  const first = purpose === 'erstanmeldung';
+  if (channel === 'sms') {
+    await ctx.sms.send(d.phone, `Fangbuch FV Werdenberg: Ihr Code ${first ? 'für die erste Anmeldung' : 'zum Zurücksetzen des Kennworts'} lautet ${code} (${RESET_MAIL_MINUTES} Min. gültig).`,
+      { purpose: first ? 'first_login' : 'password_reset', personId });
+    return;
+  }
+  await ctx.mail.send({ kind: 'kennwort', to: d.email,
+    subject: first ? 'Ihr Code für die erste Anmeldung – Fangbuch-App' : 'Kennwort zurücksetzen – Fangbuch-App',
+    body: `Grüezi ${d.firstName}\n\n${first ? 'Ihr Code für die erste Anmeldung in der Fangbuch-App' : 'Ihr Code zum Zurücksetzen des Kennworts'} lautet: ${code}\n\nBenutzername: ${d.login}\nDer Code ist ${RESET_MAIL_MINUTES} Minuten gültig. Falls Sie das nicht angefordert haben, können Sie diese Nachricht ignorieren${first ? '' : '; Ihr Kennwort bleibt unverändert'}.\n\nFischereiverein Werdenberg`,
+    related: { purpose: first ? 'first_login' : 'password_reset', personId } });
 }
 
 // ---------------------------------------------------------------- Kennwort vergessen
@@ -140,13 +149,9 @@ export async function requestPasswordReset(ctx: AppContext, login: string) {
   const r = await findByLogin(ctx, login);
   const d = r ? ctx.memberCrypto.decrypt(r.data_enc) : null;
   let sent = false;
-  if (r && d?.email) {
-    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-    await q(ctx.db, `UPDATE member_login SET reset_code_hash=$2, reset_expires_at=now() + ($3 || ' minutes')::interval, reset_attempts=0 WHERE person_id=$1`,
-      [r.person_id, sha256(code), String(RESET_MAIL_MINUTES)]);
-    await ctx.mail.send({ kind: 'kennwort', to: d.email, subject: 'Kennwort zurücksetzen – Fangbuch-App',
-      body: `Grüezi ${d.firstName}\n\nIhr Code zum Zurücksetzen des Kennworts lautet: ${code}\n\nBenutzername: ${d.login}\nDer Code ist ${RESET_MAIL_MINUTES} Minuten gültig. Falls Sie das nicht angefordert haben, können Sie diese Nachricht ignorieren; Ihr Kennwort bleibt unverändert.\n\nFischereiverein Werdenberg`,
-      related: { purpose: 'password_reset', personId: r.person_id } });
+  const channel = d && ctx.sms.enabled && d.phone ? 'sms' : d?.email ? 'email' : null;
+  if (r && channel) {
+    await sendCode(ctx, r.person_id, d, 'zuruecksetzen', channel);
     sent = true;
   }
   return { sent };
@@ -181,11 +186,12 @@ export async function resetPassword(ctx: AppContext, login: string, code: string
   const d = ctx.memberCrypto.decrypt(r.data_enc);
   checkPasswordRules(password, [nameKey(d.firstName), nameKey(d.lastName), streetKey(d.street)]);
   await q(ctx.db, `UPDATE member_login SET password_hash=$2, password_set_at=now(), reset_code_hash=NULL, reset_expires_at=NULL, reset_attempts=0,
-    failed_attempts=0, locked_until=NULL, setup_token_hash=NULL, updated_at=now() WHERE person_id=$1`, [r.person_id, await hashPassword(password)]);
+    failed_attempts=0, locked_until=NULL, updated_at=now() WHERE person_id=$1`, [r.person_id, await hashPassword(password)]);
   // Alle anderen Geräte abmelden (falls jemand das alte Kennwort kannte)
   await revokeSessions(ctx.db, r.auth_user_id);
-  await audit(ctx.db, { personId: r.person_id, label: r.display_name }, 'kennwort_zurueckgesetzt', 'person', r.person_id, null);
-  return createSessionFor(ctx, r, 'kennwort_zurueckgesetzt', device);
+  const wasSet = !!r.password_hash;
+  await audit(ctx.db, { personId: r.person_id, label: r.display_name }, wasSet ? 'kennwort_zurueckgesetzt' : 'kennwort_gesetzt', 'person', r.person_id, null);
+  return createSessionFor(ctx, r, wasSet ? 'kennwort_zurueckgesetzt' : 'kennwort_eingerichtet', device);
 }
 
 /** Für die Admin-Übersicht: entschlüsselte Liste (nur für Berechtigte). */

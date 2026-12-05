@@ -4,14 +4,15 @@ import { audit, type Actor } from '../audit';
 import { HttpError, revokeSessions } from '../authz';
 import type { AppContext } from '../context';
 import { one, q, tx } from '../db';
+import { normalizePhone } from '../integrations/sms';
 import { asciiLower, loginNameOf, nameKey, streetKey } from '../member-crypto';
 
 /**
  * Import der Mitgliederliste (Excel .xlsx oder CSV). Jede Zeile = ein Mitglied, das die App nutzen darf.
  * Erkannte Spalten (Überschrift in einer der ersten 10 Zeilen, Gross-/Kleinschreibung egal):
- *   Vorname*, Nachname* (oder «Name»), Strasse* (mit oder ohne Hausnummer), E-Mail, Mitgliedernummer, Benutzername
+ *   Vorname*, Nachname* (oder «Name»), Strasse* (mit oder ohne Hausnummer), E-Mail, Handy, Mitgliedernummer, Benutzername
  */
-export interface MemberRow { row: number; firstName: string; lastName: string; street: string; email: string | null; memberNo: string | null; login: string | null }
+export interface MemberRow { row: number; firstName: string; lastName: string; street: string; email: string | null; phone: string | null; memberNo: string | null; login: string | null }
 
 export interface ImportData { headerRow: number; columns: Record<string, string>; rows: MemberRow[]; errors: { row: number; message: string }[] }
 
@@ -20,6 +21,7 @@ const COLS: Record<keyof Omit<MemberRow, 'row'>, string[]> = {
   lastName: ['nachname', 'familienname', 'lastname', 'name', 'nom'],
   street: ['strasse', 'strassenr', 'strasseundnr', 'strassehausnummer', 'strasseundhausnummer', 'adresse', 'adresszeile', 'adresse1', 'adresszeile1', 'address', 'str', 'rue'],
   email: ['email', 'emailadresse', 'mail', 'epost', 'emailprivat', 'courriel'],
+  phone: ['handy', 'handynummer', 'mobile', 'mobil', 'mobilnummer', 'mobiltelefon', 'natel', 'natelnummer', 'telefonmobil', 'telmobil', 'telefon', 'telefonnummer', 'tel'],
   memberNo: ['mitgliedernummer', 'mitgliednummer', 'mitgliedernr', 'mitgliednr', 'mitglied', 'nr', 'nummer', 'id', 'kontaktid'],
   login: ['benutzername', 'login', 'anmeldename', 'username'],
 };
@@ -119,10 +121,11 @@ export function interpret(table: string[][]): ImportData {
   for (let r = headerRow + 1; r < table.length; r++) {
     const t = table[r] ?? [];
     if (!t.some((x) => String(x ?? '').trim())) continue;
-    const row: MemberRow = { row: r + 1, firstName: cell(t, 'firstName'), lastName: cell(t, 'lastName'), street: cell(t, 'street'), email: cell(t, 'email') || null, memberNo: cell(t, 'memberNo') || null, login: cell(t, 'login') || null };
+    const row: MemberRow = { row: r + 1, firstName: cell(t, 'firstName'), lastName: cell(t, 'lastName'), street: cell(t, 'street'), email: cell(t, 'email') || null, phone: cell(t, 'phone') || null, memberNo: cell(t, 'memberNo') || null, login: cell(t, 'login') || null };
     const missing = [!row.firstName && 'Vorname', !row.lastName && 'Nachname', !streetKey(row.street) && 'Strasse'].filter(Boolean);
     if (missing.length) { errors.push({ row: row.row, message: `fehlt: ${missing.join(', ')}` }); continue; }
     if (row.email && !/^\S+@\S+\.\S+$/.test(row.email)) { errors.push({ row: row.row, message: `E-Mail «${row.email}» ungültig – Zeile ohne E-Mail übernommen` }); row.email = null; }
+    if (row.phone) { const p = normalizePhone(row.phone); if (!p) errors.push({ row: row.row, message: `Handynummer «${row.phone}» nicht erkannt – Zeile ohne Handynummer übernommen` }); row.phone = p; }
     if (row.login && !/^[a-z0-9.-]{3,60}$/.test(asciiLower(row.login))) { errors.push({ row: row.row, message: 'Benutzername ungültig – Standard Vorname.Nachname verwendet' }); row.login = null; }
     rows.push(row);
   }
@@ -180,7 +183,7 @@ export async function importMembers(ctx: AppContext, buf: Buffer, filename: stri
 
     for (const { row, target, login } of plan) {
       const name = `${row.firstName} ${row.lastName}`.trim();
-      const enc = mc.encrypt({ firstName: row.firstName, lastName: row.lastName, street: row.street, email: row.email, memberNo: row.memberNo, login });
+      const enc = mc.encrypt({ firstName: row.firstName, lastName: row.lastName, street: row.street, email: row.email, phone: row.phone, memberNo: row.memberNo, login });
       const keys = [mc.mac('login', nameKey(login)), mc.mac('name', `${nameKey(row.firstName)}|${nameKey(row.lastName)}`), mc.mac('street', streetKey(row.street))];
       if (target) {
         await q(c, `UPDATE person SET display_name=$2, member_no=$3, eligible=true, last_sync_at=now(), updated_at=now() WHERE id=$1`, [target.person_id, name, row.memberNo]);

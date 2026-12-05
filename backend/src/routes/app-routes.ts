@@ -11,7 +11,7 @@ import type { AppContext } from '../context';
 import { one, q } from '../db';
 import { INTEGRATION_LABELS } from '../integrations/status';
 import { getSetting } from '../settings';
-import { loginWithPassword, memberLoginEnabled, requestPasswordReset, resetPassword, setInitialPassword, verifyStreet } from '../services/member-login';
+import { loginWithPassword, memberLoginEnabled, requestPasswordReset, resetPassword, verifyStreet } from '../services/member-login';
 import { emailForTicket, emailForTicketLive, liveGuestLookup, loginWithAccessCode, loginWithTicket, requestLoginCode, verifyLoginCode } from '../services/accounts';
 import { speciesNames, watersFor } from '../services/catalog';
 import { eventIcs, listEvents, listNews, newsInput, saveNews } from '../services/content';
@@ -54,15 +54,11 @@ export function publicRoutes(ctx: AppContext) {
     const b = z.object({ login: loginName, street: z.string().trim().min(2, 'Bitte Strasse eingeben.').max(200) }).parse(await c.req.json());
     return c.json(await verifyStreet(ctx, b.login, b.street));
   });
-  r.post('/auth/member/set-password', async (c) => {
-    const b = z.object({ setupToken: z.string().min(10).max(100), password: z.string().max(200), device }).parse(await c.req.json());
-    return c.json({ ...(await setInitialPassword(ctx, b.setupToken, b.password, b.device ?? null)), sessionDays: ctx.cfg.SESSION_DAYS });
-  });
   r.post('/auth/member/forgot', async (c) => {
     const b = z.object({ login: loginName }).parse(await c.req.json());
     await requestPasswordReset(ctx, b.login);
     // Einheitliche Antwort: verrät nicht, ob es den Namen gibt oder eine E-Mail hinterlegt ist
-    return c.json({ ok: true, message: 'Falls zu diesem Benutzernamen eine E-Mail-Adresse in der Mitgliederliste steht, wurde ein 6-stelliger Code dorthin gesendet. Ohne E-Mail-Adresse erhalten Sie den Code beim Vorstand.' });
+    return c.json({ ok: true, message: 'Falls zu diesem Benutzernamen eine Handynummer oder E-Mail-Adresse in der Mitgliederliste steht, wurde ein 6-stelliger Code dorthin gesendet. Sonst erhalten Sie den Code beim Vorstand.' });
   });
   r.post('/auth/member/reset', async (c) => {
     const b = z.object({ login: loginName, code: z.string().trim().min(6).max(12), password: z.string().max(200), device }).parse(await c.req.json());

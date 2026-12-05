@@ -13,9 +13,7 @@ CREATE TABLE member_login (
   data_enc           text NOT NULL,          -- verschlüsselt: Vorname, Nachname, Strasse, E-Mail, Benutzername
   password_hash      text,                   -- scrypt; NULL = Kennwort noch nicht gesetzt
   password_set_at    timestamptz,
-  setup_token_hash   text,                   -- kurzlebig nach erfolgreicher Strassen-Prüfung
-  setup_expires_at   timestamptz,
-  reset_code_hash    text,                   -- Code zum Zurücksetzen (E-Mail oder vom Vorstand)
+  reset_code_hash    text,                   -- Code für erste Anmeldung / Zurücksetzen (E-Mail oder vom Vorstand)
   reset_expires_at   timestamptz,
   reset_attempts     int NOT NULL DEFAULT 0,
   failed_attempts    int NOT NULL DEFAULT 0,

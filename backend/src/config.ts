@@ -43,6 +43,9 @@ const schema = z.object({
   SMTP_URL: optStr,
   MAIL_FROM: z.string().default('Fischereiverein Werdenberg <noreply@example.invalid>'),
 
+  /** SMS für den Anmelde-Code: off | draft (nur Postausgang). Ein echter Anbieter folgt. */
+  SMS_MODE: z.enum(['off', 'draft']).default('off'),
+
   PUSH_MODE: z.enum(['off', 'draft', 'expo']).default('draft'),
   EXPO_ACCESS_TOKEN: optStr,
 
